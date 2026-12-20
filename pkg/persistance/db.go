@@ -187,6 +187,10 @@ func RunQuery(query string, output interface{}, params ...interface{}) error {
 	}
 	defer PutConn(conn)
 
+	return runQuery(conn, query, output, params...)
+}
+
+func runQuery(conn *sqlite.Conn, query string, output any, params ...any) error {
 	stmt, err := conn.Prepare(query)
 	if err != nil {
 		return fmt.Errorf("error preparing query: %w", err)

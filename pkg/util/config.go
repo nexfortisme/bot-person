@@ -1,9 +1,9 @@
 package util
 
 import (
+	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -27,31 +27,29 @@ var (
 
 	modelMu sync.RWMutex
 
-	// Set at startup from process environment before .env is loaded.
-	// ReloadModelConfig restores these so Docker/compose overrides are not
-	// overwritten by localhost values in the mounted .env file.
-	preservedFromRuntimeEnv map[string]string
+	// Used when a key is removed from the mounted file during a reload.
+	startupModels map[string]string
 )
 
 const (
 	defaultLocalLLMModel                   = "gemma4:12b"
-	defaultRetortMachineModel              = "gemma4:12b"
+	defaultRetortMachineModel              = "google/gemma-4-31b-it"
 	defaultLocalLLMChatCompletionsEndpoint = "http://localhost:11434/v1/chat/completions"
 )
 
 func ReadEnv(useEnvFile bool) {
 
 	if useEnvFile {
-		cwd, err := os.Getwd()
-		if err != nil {
-			log.Fatalf("Error getting current working directory: %v", err)
+		startupModels = make(map[string]string)
+		for _, key := range []string{"BOT_OPEN_AI_MODEL", "OPEN_AI_MODEL", "IMAGE_GENERATION_MODEL",
+			"LOCAL_LLM_MODEL", "RETORT_MACHINE_MODEL", "LOCAL_LLM_CHAT_COMPLETIONS_ENDPOINT"} {
+			startupModels[key] = os.Getenv(key)
 		}
-
-		preservedFromRuntimeEnv = capturePreservedEnv()
-		envFilePath := filepath.Join(cwd, ".env")
-		err = loadEnvFile(envFilePath)
-		if err != nil {
+		if err := godotenv.Overload(".env"); err != nil {
 			log.Fatalf("Error loading .env file: %v", err)
+		}
+		if endpoint := startupModels["LOCAL_LLM_CHAT_COMPLETIONS_ENDPOINT"]; endpoint != "" {
+			os.Setenv("LOCAL_LLM_CHAT_COMPLETIONS_ENDPOINT", endpoint)
 		}
 	}
 
@@ -61,30 +59,33 @@ func ReadEnv(useEnvFile bool) {
 	dev_discord_api_key = os.Getenv("DEV_DISCORD_API_KEY")
 	elevenlabs_api_key = os.Getenv("ELEVEN_LABS_API_KEY")
 	perplexity_api_key = os.Getenv("PERPLEXITY_API_KEY")
-	bot_open_ai_model = os.Getenv("BOT_OPEN_AI_MODEL")
+	bot_open_ai_model = envOrDefault("BOT_OPEN_AI_MODEL", os.Getenv("OPEN_AI_MODEL"))
 	open_ai_model = os.Getenv("OPEN_AI_MODEL")
 	image_generation_model = os.Getenv("IMAGE_GENERATION_MODEL")
 	local_llm_model = envOrDefault("LOCAL_LLM_MODEL", defaultLocalLLMModel)
 	retort_machine_model = envOrDefault("RETORT_MACHINE_MODEL", defaultRetortMachineModel)
 	local_llm_chat_completions_endpoint = envOrDefault("LOCAL_LLM_CHAT_COMPLETIONS_ENDPOINT", defaultLocalLLMChatCompletionsEndpoint)
 	admins = strings.Split(os.Getenv("ADMINS"), ",")
+}
 
-	// Validate required environment variables
+// ValidateConfig checks credentials and models used by registered commands.
+func ValidateConfig(devMode bool) error {
 	requiredVars := map[string]string{
-		"OPEN_AI_API_KEY":        open_ai_api_key,
-		"OPENROUTER_API_KEY":     openrouter_api_key,
-		"DISCORD_API_KEY":        discord_api_key,
-		"BOT_OPEN_AI_MODEL":      bot_open_ai_model,
-		"OPEN_AI_MODEL":          open_ai_model,
-		"PERPLEXITY_API_KEY":     perplexity_api_key,
-		"IMAGE_GENERATION_MODEL": image_generation_model,
+		"OPENROUTER_API_KEY": openrouter_api_key,
+		"OPEN_AI_MODEL":      open_ai_model,
+		"PERPLEXITY_API_KEY": perplexity_api_key,
 	}
-
+	if devMode {
+		requiredVars["DEV_DISCORD_API_KEY"] = dev_discord_api_key
+	} else {
+		requiredVars["DISCORD_API_KEY"] = discord_api_key
+	}
 	for name, value := range requiredVars {
-		if value == "" {
-			log.Fatalf("Required environment variable %s is not set", name)
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("required environment variable %s is not set", name)
 		}
 	}
+	return nil
 }
 
 func GetOpenAIKey() string {
@@ -146,25 +147,35 @@ func GetLocalLLMChatCompletionsEndpoint() string {
 // ReloadModelConfig re-reads model variables from the .env file (or environment).
 // Safe to call from any goroutine. Does not affect API keys or Discord tokens.
 func ReloadModelConfig(useEnvFile bool) {
+	lookup := os.Getenv
 	if useEnvFile {
-		cwd, err := os.Getwd()
+		// Read only model values. Reloading must not overwrite credentials,
+		// database paths or other environment variables in the running bot.
+		values, err := godotenv.Read(".env")
 		if err != nil {
-			log.Printf("ReloadModelConfig: error getting working directory: %v", err)
-			return
-		}
-		envFilePath := filepath.Join(cwd, ".env")
-		if err := loadEnvFile(envFilePath); err != nil {
 			log.Printf("ReloadModelConfig: error loading .env file: %v", err)
 			return
 		}
+		lookup = func(key string) string {
+			if key == "LOCAL_LLM_CHAT_COMPLETIONS_ENDPOINT" && startupModels[key] != "" {
+				return startupModels[key]
+			}
+			if value, ok := values[key]; ok {
+				return value
+			}
+			return startupModels[key]
+		}
 	}
-
-	newBot := os.Getenv("BOT_OPEN_AI_MODEL")
-	newModel := os.Getenv("OPEN_AI_MODEL")
-	newImage := os.Getenv("IMAGE_GENERATION_MODEL")
-	newLocalLLM := envOrDefault("LOCAL_LLM_MODEL", defaultLocalLLMModel)
-	newRetortMachine := envOrDefault("RETORT_MACHINE_MODEL", defaultRetortMachineModel)
-	newLocalLLMEndpoint := envOrDefault("LOCAL_LLM_CHAT_COMPLETIONS_ENDPOINT", defaultLocalLLMChatCompletionsEndpoint)
+	newModel := strings.TrimSpace(lookup("OPEN_AI_MODEL"))
+	if newModel == "" {
+		log.Print("ReloadModelConfig: missing OPEN_AI_MODEL, keeping previous settings")
+		return
+	}
+	newBot := valueOrDefault(lookup("BOT_OPEN_AI_MODEL"), newModel)
+	newImage := lookup("IMAGE_GENERATION_MODEL")
+	newLocalLLM := valueOrDefault(lookup("LOCAL_LLM_MODEL"), defaultLocalLLMModel)
+	newRetortMachine := valueOrDefault(lookup("RETORT_MACHINE_MODEL"), defaultRetortMachineModel)
+	newLocalLLMEndpoint := valueOrDefault(lookup("LOCAL_LLM_CHAT_COMPLETIONS_ENDPOINT"), defaultLocalLLMChatCompletionsEndpoint)
 
 	modelMu.Lock()
 	changed := bot_open_ai_model != newBot ||
@@ -190,40 +201,14 @@ func ReloadModelConfig(useEnvFile bool) {
 }
 
 func envOrDefault(key, fallback string) string {
-	if value := os.Getenv(key); value != "" {
+	return valueOrDefault(os.Getenv(key), fallback)
+}
+
+func valueOrDefault(value, fallback string) string {
+	if value = strings.TrimSpace(value); value != "" {
 		return value
 	}
 	return fallback
-}
-
-// Keys listed here may be set by Docker Compose (or the shell) before startup.
-// Values present in the process environment are preserved across .env reloads.
-var preservedEnvKeys = []string{
-	"LOCAL_LLM_CHAT_COMPLETIONS_ENDPOINT",
-}
-
-func capturePreservedEnv() map[string]string {
-	preserved := make(map[string]string, len(preservedEnvKeys))
-	for _, key := range preservedEnvKeys {
-		if value := os.Getenv(key); value != "" {
-			preserved[key] = value
-		}
-	}
-	return preserved
-}
-
-func loadEnvFile(path string) error {
-	if err := godotenv.Overload(path); err != nil {
-		return err
-	}
-	restorePreservedEnv(preservedFromRuntimeEnv)
-	return nil
-}
-
-func restorePreservedEnv(preserved map[string]string) {
-	for key, value := range preserved {
-		os.Setenv(key, value)
-	}
 }
 
 func GetElevenLabsKey() string {
@@ -232,7 +217,7 @@ func GetElevenLabsKey() string {
 
 func UserIsAdmin(userId string) bool {
 	for _, admin := range admins {
-		if admin == userId {
+		if userId != "" && strings.TrimSpace(admin) == userId {
 			return true
 		}
 	}

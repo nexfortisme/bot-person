@@ -2,115 +2,159 @@ package persistance
 
 import (
 	"errors"
-	"main/pkg/util"
 	"math/rand"
 	"time"
 
-	persistance "main/pkg/persistance/eums"
+	status "main/pkg/persistance/eums"
+	"main/pkg/util"
 
-	"github.com/hako/durafmt"
+	"zombiezen.com/go/sqlite"
 )
 
-func AddBotPersonTokens(tokenAmount int, userId string) bool {
+var ErrInsufficientTokens = errors.New("insufficient tokens")
 
-	user, err := GetUser(userId)
+func AddBotPersonTokens(amount int, userID string) bool {
+	if amount <= 0 {
+		return false
+	}
+	return withUserTransaction(func(db *sqlite.Conn) error {
+		return creditTokens(db, amount, userID)
+	}) == nil
+}
+
+func creditTokens(db *sqlite.Conn, amount int, userID string) error {
+	user, err := getUser(db, userID)
 	if err != nil {
-		return false
+		return err
 	}
-
-	user.ImageTokens += tokenAmount
-	UpdateUser(*user)
-
-	return true
+	user.ImageTokens += amount
+	return saveBalance(db, user)
 }
 
-func RemoveBotPersonTokens(tokenAmount int, userId string) bool {
-
-	user, _ := GetUser(userId)
-	user.ImageTokens -= tokenAmount
-
-	if user.ImageTokens < 0 {
-		user.ImageTokens = 0
-	}
-
-	UpdateUser(*user)
-
-	return true
+func SpendTokens(amount int, userID string) (int, error) {
+	return debitTokens(amount, userID, "")
 }
 
-func TransferBotPersonTokens(tokenAmount int, fromUserId string, toUserId string) bool {
-
-	fromUser, fromErr := GetUser(fromUserId)
-	toUser, toErr := GetUser(toUserId)
-
-	if fromErr != nil || toErr != nil {
-		return false
+// WithTokenCharge reserves the cost before starting a paid request. The
+// potentially slow network calls run outside the SQLite transaction.
+func WithTokenCharge(amount int, userID string, deliver func() error) error {
+	if _, err := SpendTokens(amount, userID); err != nil {
+		if errors.Is(err, ErrInsufficientTokens) {
+			return err
+		}
+		return errors.New("could not charge tokens, please try again later")
 	}
-
-	// The User exists but is trying to transfer more tokens than they have
-	if fromUser.ImageTokens < tokenAmount {
-		return false
+	if err := deliver(); err != nil {
+		if !AddBotPersonTokens(amount, userID) {
+			return errors.New("delivery failed and tokens could not be refunded, please contact an admin")
+		}
+		return err
 	}
-
-	toUser.ImageTokens += tokenAmount
-	fromUser.ImageTokens -= tokenAmount
-	return UpdateUser(*toUser) && UpdateUser(*fromUser)
+	return nil
 }
 
-func GetUserReward(userId string) (int, persistance.RewardStatus, error) {
-
-	// Getting user and setting necessary variables
-	user, err := GetUser(userId)
-	if err != nil {
-		return -1, persistance.AVAILABLE, err
+func TransferBotPersonTokens(amount int, from, to string) (int, error) {
+	if to == "" || from == to {
+		return 0, errors.New("invalid recipient")
 	}
+	return debitTokens(amount, from, to)
+}
 
-	modifier := 1
+// Return the sender's balance from the same transaction as the debit.
+func debitTokens(amount int, from, to string) (int, error) {
+	if amount <= 0 {
+		return 0, errors.New("amount must be positive")
+	}
+	var balance int
+	err := withUserTransaction(func(db *sqlite.Conn) error {
+		user, err := getUser(db, from)
+		if err != nil {
+			return err
+		}
+		if user.ImageTokens < amount {
+			return ErrInsufficientTokens
+		}
+		user.ImageTokens -= amount
+		balance = user.ImageTokens
+		if err := saveBalance(db, user); err != nil {
+			return err
+		}
+		if to != "" {
+			return creditTokens(db, amount, to)
+		}
+		return nil
+	})
+	return balance, err
+}
 
-	// Checking to see if the user has a LastBonus time
-	if user.LastBonus != "" {
+type BonusAction int
 
-		// Parse LastBonus string into time and check diff between now and lastBonus time
-		lastBonusTime, parseErr := time.Parse(time.RFC3339, user.LastBonus)
-		if parseErr == nil {
-			diff := time.Since(lastBonusTime)
+const (
+	ClaimBonus BonusAction = iota
+	SaveStreak
+	ResetStreak
+)
 
-			// if diff is less than 1 day (86400 seconds), then throws error
-			if diff.Seconds() <= 86400 {
-				// Doing math for countdown to next bonus
-				nextBonus := lastBonusTime.AddDate(0, 0, 1)
-				timeToNextBonus := time.Until(nextBonus)
-				formattedString := durafmt.Parse(timeToNextBonus).LimitFirstN(3)
+type BonusResult struct {
+	User         User
+	Status       status.RewardStatus
+	Reward, Cost int
+	NextBonus    time.Time
+}
 
-				errString := "Please try again in: " + formattedString.String()
+var ErrStreakUnavailable = errors.New("streak no longer needs saving")
 
-				return -1.0, persistance.TOO_EARLY, errors.New(errString)
+func GetUserReward(userID string, action BonusAction) (BonusResult, error) {
+	var result BonusResult
+	err := withUserTransaction(func(db *sqlite.Conn) error {
+		user, err := getUser(db, userID)
+		if err != nil {
+			return err
+		}
+		result.User = *user
+		now := time.Now()
+		if user.LastBonus != "" {
+			last, err := time.Parse(time.RFC3339, user.LastBonus)
+			if err != nil {
+				return err
 			}
-
-			timeWindow := lastBonusTime.Add(time.Hour * 48)
-			timeWindowDiff := time.Since(timeWindow)
-
-			if timeWindowDiff > 0 {
-				return -1.0, persistance.MISSED, errors.New("streak missed")
+			result.NextBonus = last.Add(24 * time.Hour)
+			if now.Before(result.NextBonus) {
+				result.Status = status.TOO_EARLY
+			} else if now.After(last.Add(48 * time.Hour)) {
+				result.Status = status.MISSED
+			} else {
+				result.Status = status.AVAILABLE
 			}
+		} else {
+			result.Status = status.AVAILABLE
 		}
 
-	}
+		// Recheck eligibility under the write lock, including repeated button clicks.
+		if action == ClaimBonus {
+			if result.Status != status.AVAILABLE {
+				return nil
+			}
+		} else if result.Status != status.MISSED {
+			return ErrStreakUnavailable
+		} else if action == SaveStreak {
+			result.Cost = user.ImageTokens / 10
+		} else if action == ResetStreak {
+			user.BonusStreak = 0
+		} else {
+			return errors.New("invalid bonus action")
+		}
 
-	// Get Final Bonus Reward
-	finalReward := util.GetUserBonus(1, 4, modifier)
-
-	// Updating User Record
-	user.LastBonus = time.Now().Format(time.RFC3339)
-	user.ImageTokens += finalReward
-	user.BonusStreak++
-
-	if !UpdateUser(*user) {
-		return -1.0, persistance.AVAILABLE, errors.New("error updating user record")
-	} else {
-		return finalReward, persistance.AVAILABLE, nil
-	}
-
+		user.BonusStreak++
+		_, modifier := util.GetStreakStringAndModifier(user.BonusStreak)
+		result.Reward = util.GetUserBonus(1, 4, modifier)
+		user.ImageTokens += result.Reward - result.Cost
+		user.LastBonus = now.Format(time.RFC3339Nano)
+		result.User = *user
+		result.Status = status.AVAILABLE
+		return saveBalance(db, user)
+	})
+	return result, err
 }
 
 func BuyLootbox(userId string) (int, int, error) {

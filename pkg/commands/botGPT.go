@@ -15,7 +15,7 @@ type BotGPT struct{}
 func (b *BotGPT) ApplicationCommand() *discordgo.ApplicationCommand {
 	return &discordgo.ApplicationCommand{
 		Name:        "bot-gpt",
-		Description: "Interact with OpenAI's GPT-4 API and see what out future AI overlords have to say.",
+		Description: "Ask the configured OpenRouter chat model, with optional web search.",
 		Options: []*discordgo.ApplicationCommandOption{
 			{
 				Type:        discordgo.ApplicationCommandOptionString,
@@ -45,7 +45,10 @@ func (b *BotGPT) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
 	}
 
 	// Pulling the propt out of the optionsMap
-	if option, ok := optionMap["prompt"]; ok {
+	if option, ok := optionMap["prompt"]; !ok || strings.TrimSpace(option.StringValue()) == "" {
+		util.RespondText(s, i, "Please provide a prompt.")
+		return
+	} else {
 
 		prompt := option.StringValue()
 
@@ -136,7 +139,7 @@ func (b *BotGPT) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
 
 		displayResponse := formatPromptResponse(prompt, assistantResponse)
 
-		if len(displayResponse) > 2000 {
+		if util.TooLongForDiscord(displayResponse) {
 			fileObj := util.HandleTooLongResponseWithFileName(displayResponse, "too-long.txt")
 			fileMessage := formatLongResponsePreview(displayResponse)
 

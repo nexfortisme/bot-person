@@ -153,59 +153,61 @@ func imageResponseToDiscordFile(openRouterResponse DalleResponse) (discordgo.Fil
 	}
 
 	image := openRouterResponse.Data[0]
-	imageData, mediaType, err := readGeneratedImage(image)
+	imageData, err := readGeneratedImage(image)
 	if err != nil {
 		return discordgo.File{}, err
 	}
 
-	outputFormat := imageFormat(image, mediaType, openRouterResponse.OutputFormat)
+	// The API can omit the format or return a generic Content-Type. Check
+	// the actual payload before treating this as a successful paid request.
+	mediaType := http.DetectContentType(imageData)
+	outputFormat := formatFromMediaType(mediaType)
+	if outputFormat == "" {
+		return discordgo.File{}, errors.New("no supported image data was returned")
+	}
 	fileObj := &discordgo.File{
 		Name:        fmt.Sprintf("%s.%s", imageFileName(openRouterResponse.Created), outputFormat),
-		ContentType: imageContentType(outputFormat),
+		ContentType: mediaType,
 		Reader:      bytes.NewReader(imageData),
 	}
 
 	return *fileObj, nil
 }
 
-func readGeneratedImage(image DalleImages) ([]byte, string, error) {
+func readGeneratedImage(image DalleImages) ([]byte, error) {
 	if strings.TrimSpace(image.B64JSON) != "" {
 		imageData, err := decodeBase64Image(image.B64JSON)
 		if err != nil {
-			return nil, "", errors.New("Error decoding image: " + err.Error())
+			return nil, errors.New("Error decoding image: " + err.Error())
 		}
-		return imageData, image.MediaType, nil
+		return imageData, nil
 	}
 
 	if strings.TrimSpace(image.URL) == "" {
-		return nil, "", errors.New("no image data was returned")
+		return nil, errors.New("no image data was returned")
 	}
 
 	response, err := openRouterImageClient.Get(image.URL)
 	if err != nil {
-		return nil, "", errors.New("error downloading image: " + err.Error())
+		return nil, errors.New("error downloading image: " + err.Error())
 	}
 	if response == nil {
-		return nil, "", errors.New("error downloading image: empty response")
+		return nil, errors.New("error downloading image: empty response")
 	}
 	defer response.Body.Close()
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return nil, "", errors.New("error downloading image: " + response.Status)
+		return nil, errors.New("error downloading image: " + response.Status)
 	}
 
 	imageData, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, "", errors.New("error downloading image: " + err.Error())
+		return nil, errors.New("error downloading image: " + err.Error())
 	}
 	if len(imageData) == 0 {
-		return nil, "", errors.New("no image data was returned")
+		return nil, errors.New("no image data was returned")
 	}
 
-	mediaType := image.MediaType
-	if strings.TrimSpace(mediaType) == "" {
-		mediaType = response.Header.Get("Content-Type")
-	}
-	return imageData, mediaType, nil
+	return imageData, nil
 }
 
 func imageFileName(created int64) string {
@@ -216,58 +218,18 @@ func imageFileName(created int64) string {
 	return fmt.Sprintf("bot-image-%s", time.Now().Format("2006-01-02-15-04-05"))
 }
 
-func imageFormat(image DalleImages, mediaType string, outputFormat string) string {
-	if format := formatFromMediaType(mediaType); format != "" {
-		return format
-	}
-	if format := formatFromMediaType(image.MediaType); format != "" {
-		return format
-	}
-	if strings.TrimSpace(outputFormat) != "" {
-		return normalizeImageFormat(outputFormat)
-	}
-	return defaultImageOutputFormat
-}
-
 func formatFromMediaType(mediaType string) string {
-	mediaType = strings.ToLower(mediaType)
-	switch {
-	case strings.Contains(mediaType, "jpeg"), strings.Contains(mediaType, "jpg"):
+	switch mediaType {
+	case "image/jpeg":
 		return "jpg"
-	case strings.Contains(mediaType, "webp"):
+	case "image/webp":
 		return "webp"
-	case strings.Contains(mediaType, "gif"):
+	case "image/gif":
 		return "gif"
-	case strings.Contains(mediaType, "png"):
+	case "image/png":
 		return "png"
 	default:
 		return ""
-	}
-}
-
-func normalizeImageFormat(outputFormat string) string {
-	switch strings.ToLower(strings.TrimSpace(outputFormat)) {
-	case "jpg", "jpeg":
-		return "jpg"
-	case "webp":
-		return "webp"
-	case "gif":
-		return "gif"
-	default:
-		return "png"
-	}
-}
-
-func imageContentType(outputFormat string) string {
-	switch outputFormat {
-	case "jpg":
-		return "image/jpeg"
-	case "webp":
-		return "image/webp"
-	case "gif":
-		return "image/gif"
-	default:
-		return "image/png"
 	}
 }
 
@@ -278,26 +240,18 @@ func ImageEditsSupported() bool {
 }
 
 func decodeBase64Image(b64String string) ([]byte, error) {
-	b64 := b64String
+	b64 := strings.TrimSpace(b64String)
 	if i := strings.Index(b64, ","); i != -1 && strings.Contains(b64[:i], ";base64") {
 		b64 = b64[i+1:]
 	}
-
-	// Try standard base64 first
-	data, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil {
-		// Fallback for URL-safe / unpadded strings
-		data, err = base64.RawStdEncoding.DecodeString(b64)
-		if err != nil {
-			// Last try: URL encoding
-			data, err = base64.RawURLEncoding.DecodeString(b64)
-		}
+	encoding := base64.StdEncoding
+	if strings.ContainsAny(b64, "-_") {
+		encoding = base64.URLEncoding
 	}
-	if err != nil {
-		return nil, errors.New("invalid base64: " + err.Error())
+	if !strings.HasSuffix(b64, "=") {
+		encoding = encoding.WithPadding(base64.NoPadding)
 	}
-
-	return data, nil
+	return encoding.DecodeString(b64)
 }
 
 func SimplifyOpenAIError(errMsg string) string {

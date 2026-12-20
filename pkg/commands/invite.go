@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"main/pkg/util"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -15,26 +16,13 @@ func (in *Invite) ApplicationCommand() *discordgo.ApplicationCommand {
 }
 
 func (in *Invite) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	var retString string
-	var url string
-
-	app, err := s.Application("@me")
-
-	if err != nil {
-		retString = "Error getting application info"
+	// The interaction already identifies this application, even in DMs.
+	if i.AppID == "" {
+		util.RespondText(s, i, "Error getting application info")
+		return
 	}
-
-	// TODO - Is there a way to calculate the permissions on the fly?
-	url = discordgo.EndpointOAuth2 + "authorize?client_id=" + app.ID + "&permissions=517547084864&scope=bot"
-	retString = "Invite me to your server: " + url
-
-	s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content: retString,
-		},
-	})
-
+	url := "https://discord.com/oauth2/authorize?client_id=" + i.AppID + "&permissions=517547084864&scope=bot"
+	util.RespondText(s, i, "Invite me to your server: "+url)
 }
 
 func (in *Invite) HelpString() string {

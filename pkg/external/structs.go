@@ -74,20 +74,8 @@ type OpenAIGPTUsage struct {
 }
 
 type PerplexityRequest struct {
-	Model                  string            `json:"model"`
-	Message                PerplexityMessage `json:"message"`
-	MaxTokens              int               `json:"max_tokens"`
-	Temperature            float64           `json:"temperature"`
-	TopP                   float64           `json:"top_p"`
-	SearchDomainFilter     []string          `json:"search_domain_filter"`
-	ReturnImages           bool              `json:"return_images"`
-	ReturnRelatedQuestions bool              `json:"return_related_questions"`
-	SearchRecencyFilter    string            `json:"search_recency_filter"`
-	TopK                   int               `json:"top_k"`
-	Stream                 bool              `json:"stream"`
-	PresencePenalty        float64           `json:"presence_penalty"`
-	FrequencyPenalty       float64           `json:"frequency_penalty"`
-	ResponseFormat         string            `json:"response_format"`
+	Model    string              `json:"model"`
+	Messages []PerplexityMessage `json:"messages"`
 }
 
 type PerplexityMessage struct {
@@ -154,7 +142,7 @@ type Error struct {
 	Message string `json:"message"`
 	Type    string `json:"type"`
 	Param   string `json:"param"`
-	Code    string `json:"code"`
+	Code    any    `json:"code"` // Providers use both numeric and string codes.
 }
 
 type Billing struct {

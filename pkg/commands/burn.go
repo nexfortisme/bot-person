@@ -1,8 +1,10 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"main/pkg/persistance"
+	"main/pkg/util"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -12,62 +14,28 @@ type Burn struct{}
 func (b *Burn) ApplicationCommand() *discordgo.ApplicationCommand {
 	return &discordgo.ApplicationCommand{
 		Name:        "burn",
-			Description: "A way, for whatever reason, you can burn tokens.",
-			Options: []*discordgo.ApplicationCommandOption{
-				{
-					Type:        discordgo.ApplicationCommandOptionNumber,
-					Name:        "amount",
-					Description: "The amount of tokens you want to send.",
-					MinValue:    &integerOptionMinValue,
-					Required:    true,
-				},
-			},
+		Description: "Permanently remove tokens from your balance.",
+		Options: []*discordgo.ApplicationCommandOption{
+			amountOption("The amount of tokens you want to burn."),
+		},
 	}
 }
 
 func (b *Burn) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	var burnAmount int
-	user, _ := persistance.GetUser(i.Interaction.Member.User.ID)
-
-	// Access options in the order provided by the user.
-	options := i.ApplicationCommandData().Options
-
-	// Or convert the slice into a map
-	optionMap := make(map[string]*discordgo.ApplicationCommandInteractionDataOption, len(options))
-	for _, opt := range options {
-		optionMap[opt.Name] = opt
+	amount := tokenAmount(i.ApplicationCommandData())
+	if amount == 0 {
+		util.RespondText(s, i, "Enter a positive whole number of tokens.")
+		return
 	}
-
-	// Checking to see that the user has the number of tokens needed to send
-	if option, ok := optionMap["amount"]; ok {
-
-		burnAmount = int(option.IntValue())
-
-		if user.ImageTokens < burnAmount {
-
-			s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseChannelMessageWithSource,
-				Data: &discordgo.InteractionResponseData{
-					Content: "Oops! You do not have the tokens needed to complete the transaction.",
-				},
-			})
-			return
-		} else {
-			
-			user.ImageTokens -= burnAmount
-			persistance.UpdateUser(*user);
-
-			removeTokenResponse := fmt.Sprintf("%d tokens removed. New Balance: %d", burnAmount, user.ImageTokens)
-
-			s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseChannelMessageWithSource,
-				Data: &discordgo.InteractionResponseData{
-					Content: removeTokenResponse,
-				},
-			})
-		}
+	balance, err := persistance.SpendTokens(amount, util.InteractionUserID(i))
+	switch {
+	case errors.Is(err, persistance.ErrInsufficientTokens):
+		util.RespondText(s, i, "You do not have enough tokens.")
+	case err != nil:
+		util.RespondText(s, i, "Something went wrong. Tokens were not burned.")
+	default:
+		util.RespondText(s, i, fmt.Sprintf("%d tokens removed. New Balance: %d", amount, balance))
 	}
-
 }
 
 func (b *Burn) HelpString() string {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	persistance "main/pkg/persistance"
 	attribute "main/pkg/persistance/eums"
+	"main/pkg/util"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -39,63 +40,34 @@ func (st *Set) ApplicationCommand() *discordgo.ApplicationCommand {
 
 func (st *Set) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
 
-	options := i.ApplicationCommandData().Options
-	optionMap := make(map[string]*discordgo.ApplicationCommandInteractionDataOption, len(options))
-	for _, opt := range options {
-		optionMap[opt.Name] = opt
+	data := i.ApplicationCommandData()
+	id := util.InteractionUserID(i)
+	option := data.GetOption("attribute")
+	if option == nil || id == "" {
+		util.RespondText(s, i, "Could not identify the user or attribute.")
+		return
 	}
-
-	userId := i.Interaction.Member.User.ID
-	attributeString := optionMap["attribute"].StringValue()
-
-	attributeEnum := attribute.Attribute(attributeString)
-
-	if optionMap["value"] == nil {
-		// Get The Attribute
-		attributeValue, err := persistance.GetUserAttribute(userId, attributeEnum)
+	key := attribute.Attribute(option.StringValue())
+	value := data.GetOption("value")
+	if value == nil {
+		current, err := persistance.GetUserAttribute(id, key)
 		if err != nil {
-			s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseChannelMessageWithSource,
-				Data: &discordgo.InteractionResponseData{
-					Content: "Error getting attribute",
-				},
-			})
+			util.RespondText(s, i, "Error getting attribute")
 			return
 		}
-
-		s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: fmt.Sprintf(`The attribute: "%s" is: "%s"`, attributeEnum.String(), attributeValue),
-			},
-		})
-	} else {
-
-		value := optionMap["value"].StringValue()
-
-		err := persistance.SetUserAttribute(userId, attributeEnum, value)
-		if err != nil {
-			s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseChannelMessageWithSource,
-				Data: &discordgo.InteractionResponseData{
-					Content: "Error setting attribute",
-				},
-			})
-			return
-		}
-
-		s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: fmt.Sprintf(`The attribute: "%s" is now set to: "%s"`, attributeEnum.String(), value),
-			},
-		})
+		util.RespondText(s, i, fmt.Sprintf(`The attribute "%s" is "%s".`, key, current))
+		return
 	}
 
+	if err := persistance.SetUserAttribute(id, key, value.StringValue()); err != nil {
+		util.RespondText(s, i, "Error setting attribute")
+		return
+	}
+	util.RespondText(s, i, fmt.Sprintf(`The attribute "%s" is now set to "%s".`, key, value.StringValue()))
 }
 
 func (st *Set) HelpString() string {
-	return "The `/set` command allows you to set a user attribute. You can specify the attribute with the `attribute` option."
+	return "Use `/set` to customize the system prompt for your local `/bot` requests. Omit `value` to see your current setting."
 }
 
 func (st *Set) CommandCost() int {

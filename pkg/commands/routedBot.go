@@ -190,7 +190,7 @@ func executeRoutedBot(s *discordgo.Session, i *discordgo.InteractionCreate, comm
 
 	displayResponse := formatPromptResponse(prompt, assistantResponse)
 
-	if len(displayResponse) > 2000 {
+	if util.TooLongForDiscord(displayResponse) {
 		fileObj := util.HandleTooLongResponseWithFileName(displayResponse, "too-long.txt")
 		fileMessage := formatLongResponsePreview(displayResponse)
 

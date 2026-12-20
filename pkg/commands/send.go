@@ -1,112 +1,84 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"main/pkg/persistance"
+	"main/pkg/util"
 
 	"github.com/bwmarrin/discordgo"
 )
 
-var integerOptionMinValue = 0.1
-
 type Send struct{}
+
+func amountOption(description string) *discordgo.ApplicationCommandOption {
+	minimum := 1.0
+	return &discordgo.ApplicationCommandOption{
+		Type:        discordgo.ApplicationCommandOptionInteger,
+		Name:        "amount",
+		Description: description,
+		MinValue:    &minimum,
+		Required:    true,
+	}
+}
+
+func tokenAmount(data discordgo.ApplicationCommandInteractionData) int {
+	option := data.GetOption("amount")
+	if option == nil || option.Type != discordgo.ApplicationCommandOptionInteger {
+		return 0
+	}
+	amount, ok := option.Value.(float64)
+	if !ok || amount < 1 || float64(int(amount)) != amount {
+		return 0
+	}
+	return int(amount)
+}
 
 func (sn *Send) ApplicationCommand() *discordgo.ApplicationCommand {
 	return &discordgo.ApplicationCommand{
 		Name:        "send",
-			Description: "Send tokens to another user",
-			Options: []*discordgo.ApplicationCommandOption{
-				{
-					Type:        discordgo.ApplicationCommandOptionUser,
-					Name:        "recepient",
-					Description: "The person you want to send tokens to.",
-					Required:    true,
-				},
-				{
-					Type:        discordgo.ApplicationCommandOptionNumber,
-					Name:        "amount",
-					Description: "The amount of tokens you want to send.",
-					MinValue:    &integerOptionMinValue,
-					Required:    true,
-				},
+		Description: "Send tokens to another user",
+		Options: []*discordgo.ApplicationCommandOption{
+			{
+				Type:        discordgo.ApplicationCommandOptionUser,
+				Name:        "recipient",
+				Description: "The person you want to send tokens to.",
+				Required:    true,
 			},
+			amountOption("The amount of tokens you want to send."),
+		},
 	}
 }
 
 func (sn *Send) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	sender, _ := persistance.GetUser(i.Interaction.Member.User.ID)
-
-	var transferrAmount int
-
-	// Access options in the order provided by the user.
-	options := i.ApplicationCommandData().Options
-
-	// Or convert the slice into a map
-	optionMap := make(map[string]*discordgo.ApplicationCommandInteractionDataOption, len(options))
-	for _, opt := range options {
-		optionMap[opt.Name] = opt
+	data := i.ApplicationCommandData()
+	amount := tokenAmount(data)
+	recipient := data.GetOption("recipient")
+	if amount == 0 || recipient == nil {
+		util.RespondText(s, i, "Choose a recipient and a positive whole number of tokens.")
+		return
 	}
-
-	// Checking to see that the user has the number of tokens needed to send
-	if option, ok := optionMap["amount"]; ok {
-
-		transferrAmount = int(option.IntValue())
-
-		if sender.ImageTokens < transferrAmount {
-
-			s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseChannelMessageWithSource,
-				Data: &discordgo.InteractionResponseData{
-					Content: "Oops! You do not have the tokens needed to complete the transaction.",
-				},
-			})
-			return
-		}
+	to, _ := recipient.Value.(string)
+	from := util.InteractionUserID(i)
+	if from == to {
+		util.RespondText(s, i, "You cannot send tokens to yourself.")
+		return
 	}
-
-	if option, ok := optionMap["recepient"]; ok {
-		recepient := option.UserValue(s)
-
-		if i.Interaction.Member.User.ID == recepient.ID {
-			s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseChannelMessageWithSource,
-				Data: &discordgo.InteractionResponseData{
-					Content: "You cannot send tokens to yourself.",
-				},
-			})
-			return
-		}
-
-		sendResponse := persistance.TransferBotPersonTokens(transferrAmount, i.Interaction.Member.User.ID, recepient.ID)
-
-		sender, _ = persistance.GetUser(i.Interaction.Member.User.ID)
-
-		if sendResponse {
-
-			s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseChannelMessageWithSource,
-				Data: &discordgo.InteractionResponseData{
-					Content: "Tokens were successfully sent. Your new balance is: " + fmt.Sprintf("%d", sender.ImageTokens),
-				},
-			})
-			return
-		} else {
-
-			s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-				Type: discordgo.InteractionResponseChannelMessageWithSource,
-				Data: &discordgo.InteractionResponseData{
-					Content: "Oops! Something went wrong. Tokens were not sent.",
-				},
-			})
-			return
-		}
+	balance, err := persistance.TransferBotPersonTokens(amount, from, to)
+	switch {
+	case errors.Is(err, persistance.ErrInsufficientTokens):
+		util.RespondText(s, i, "You do not have enough tokens.")
+	case err != nil:
+		util.RespondText(s, i, "Something went wrong. Tokens were not sent.")
+	default:
+		util.RespondText(s, i, fmt.Sprintf("Tokens were successfully sent. Your new balance is: %d", balance))
 	}
 }
 
 func (sn *Send) HelpString() string {
-	return "The `/send` command allows you to send Bot Person tokens to other users in the server. You can specify the user to send to with the `user` option and the amount to send with the `amount` option."
+	return "Use `/send` with a `recipient` and a positive whole number of tokens for the `amount`."
 }
 
 func (sn *Send) CommandCost() int {
 	return 0
-}	
+}

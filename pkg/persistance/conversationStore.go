@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"zombiezen.com/go/sqlite"
 	"zombiezen.com/go/sqlite/sqlitex"
 )
 
@@ -86,7 +87,7 @@ func GetConversationThreadByMessageID(messageID string, maxMessages int) (*Conve
 		maxMessages = 30
 	}
 
-	threadMessages, err := getConversationMessagesByThreadID(threadID, maxMessages)
+	threadMessages, err := getConversationMessagesByThreadID(db, threadID, maxMessages)
 	if err != nil {
 		return nil, err
 	}
@@ -133,13 +134,7 @@ func GetConversationMessageByMessageID(messageID string) (*ConversationMessage, 
 	return message, nil
 }
 
-func getConversationMessagesByThreadID(threadID string, maxMessages int) ([]ConversationMessage, error) {
-	db, err := GetConn(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	defer PutConn(db)
-
+func getConversationMessagesByThreadID(db *sqlite.Conn, threadID string, maxMessages int) ([]ConversationMessage, error) {
 	stmt, err := db.Prepare(`
 		SELECT ID, ThreadId, MessageId, ParentMessageId, ChannelId, GuildId, CommandName, Role, Content
 		FROM (

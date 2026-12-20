@@ -6,12 +6,10 @@ import (
 	"time"
 )
 
-// llmHTTPClient is shared by the local-LLM chat completion calls. The short
-// dial timeout makes an unreachable endpoint (e.g. host.docker.internal when
-// Ollama is not running on the host) fail within seconds instead of hanging
-// for the OS-level connect timeout of 30+ seconds. No overall request timeout
-// is set because streamed responses can legitimately run for minutes.
+// Allow long generations, but release the conversation lock if the provider
+// stalls after connecting. Leave time to retry a failed stream without streaming.
 var llmHTTPClient = &http.Client{
+	Timeout: 6 * time.Minute,
 	Transport: &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout:   5 * time.Second,

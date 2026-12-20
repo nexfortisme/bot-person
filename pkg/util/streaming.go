@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 )
 
 const (
@@ -47,12 +48,41 @@ func FinishThreadResponse(threadID string) {
 	threadResponseState.lock.Unlock()
 }
 
-func TruncateForDiscord(content string) string {
-	if len(content) <= discordMessageCharLimit {
+// Count UTF-16 units while slicing only at UTF-8 character boundaries.
+func discordPrefix(content string, limit int) string {
+	if len(content) <= limit {
 		return content
 	}
+	for index, r := range content {
+		limit -= utf16.RuneLen(r)
+		if limit < 0 {
+			return content[:index]
+		}
+	}
+	return content
+}
 
-	return content[:discordMessageCharLimit-3] + "..."
+func TooLongForDiscord(content string) bool {
+	return len(discordPrefix(content, discordMessageCharLimit)) < len(content)
+}
+
+func TruncateForDiscord(content string) string {
+	return AppendSuffixWithinDiscordLimit(content, "")
+}
+
+func AppendSuffixWithinDiscordLimit(content, suffix string) string {
+	budget := discordMessageCharLimit
+	for _, r := range suffix {
+		budget -= utf16.RuneLen(r)
+		if budget <= 0 {
+			return TruncateForDiscord(suffix)
+		}
+	}
+	prefix := discordPrefix(content, budget)
+	if len(prefix) < len(content) && budget > 3 {
+		prefix = discordPrefix(prefix, budget-3) + "..."
+	}
+	return prefix + suffix
 }
 
 func StreamResponseWithThrottledEdits(

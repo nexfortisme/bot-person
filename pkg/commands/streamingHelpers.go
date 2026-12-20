@@ -48,29 +48,11 @@ func formatPromptResponse(prompt string, assistantResponse string) string {
 }
 
 func formatPromptResponseInProgress(prompt string, assistantResponse string) string {
-	return appendSuffixWithinDiscordLimit(formatPromptResponse(prompt, assistantResponse), streamInProgressSuffix)
+	return util.AppendSuffixWithinDiscordLimit(formatPromptResponse(prompt, assistantResponse), streamInProgressSuffix)
 }
 
 func formatLongResponsePreview(content string) string {
-	return appendSuffixWithinDiscordLimit(content, longResponseFileSuffix)
-}
-
-func appendSuffixWithinDiscordLimit(content string, suffix string) string {
-	if len(suffix) >= 2000 {
-		return util.TruncateForDiscord(suffix)
-	}
-
-	baseBudget := 2000 - len(suffix)
-	baseContent := content
-	if len(baseContent) > baseBudget {
-		if baseBudget > 3 {
-			baseContent = baseContent[:baseBudget-3] + "..."
-		} else {
-			baseContent = baseContent[:baseBudget]
-		}
-	}
-
-	return baseContent + suffix
+	return util.AppendSuffixWithinDiscordLimit(content, longResponseFileSuffix)
 }
 
 func streamInteractionResponse(
