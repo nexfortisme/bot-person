@@ -1,47 +1,76 @@
 package persistance
 
-import "fmt"
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"zombiezen.com/go/sqlite"
+	"zombiezen.com/go/sqlite/sqlitex"
+)
 
 func GetUser(userId string) (*User, error) {
-
-	user := User{}
-
-	err := RunQuery("SELECT * FROM users WHERE UserId = ?", &user, userId)
+	db, err := GetConn(context.Background())
 	if err != nil {
-		return nil, fmt.Errorf("get user query failed: %w", err)
+		return nil, err
 	}
+	defer PutConn(db)
+	return getUser(db, userId)
+}
 
-	// If the user is not found, create a new user
-	if user.ID == "" || user.ID == "0" {
-
-		newUser := User{}
-
-		if userId != "SYSTEM" {
-			// discordSession := stateService.GetDiscordSession()
-			// discordUser, _ := discordSession.User(userId)
-			// try {
-			// 	newUser.Username = discordUser.
-			// } catch(err Error){
-			// 	newUser.Username = "SYSTEM"
-			// }
-		} else {
-			newUser.Username = "SYSTEM"
-		}
-
-		newUser.UserId = userId
-		newUser.ImageTokens = 10 // Starting token amount
-		newUser.BonusStreak = 0
-		newUser.LastBonus = ""
-
-		err = RunQuery("INSERT INTO users (UserId, ImageTokens, BonusStreak, LastBonus) VALUES (?, ?, ?, ?)", nil, userId, newUser.ImageTokens, newUser.BonusStreak, newUser.LastBonus)
+func getUser(db *sqlite.Conn, userId string) (*User, error) {
+	if userId == "" {
+		return nil, errors.New("missing user ID")
+	}
+	const query = `SELECT ID, UserId, Username, ImageTokens, BonusStreak, LastBonus
+		FROM Users WHERE UserId = ? ORDER BY ID DESC LIMIT 1`
+	var user User
+	if err := runQuery(db, query, &user, userId); err != nil {
+		return nil, err
+	}
+	if user.ID == "" {
+		// Check again in the INSERT so simultaneous first requests create one account.
+		err := runQuery(db, `INSERT INTO Users (UserId, ImageTokens, BonusStreak, LastBonus)
+			SELECT ?, 10, 0, '' WHERE NOT EXISTS (SELECT 1 FROM Users WHERE UserId = ?)`, nil, userId, userId)
 		if err != nil {
-			return nil, fmt.Errorf("insert user failed: %w", err)
+			return nil, err
 		}
-
-		return &newUser, nil
+		if err := runQuery(db, query, &user, userId); err != nil {
+			return nil, err
+		}
+		if user.ID == "" {
+			return nil, errors.New("could not create user")
+		}
 	}
-
 	return &user, nil
+}
+
+// Lock before reading balances and use the same connection through commit.
+func withUserTransaction(fn func(*sqlite.Conn) error) (err error) {
+	db, err := GetConn(context.Background())
+	if err != nil {
+		return err
+	}
+	defer PutConn(db)
+	end, err := sqlitex.ImmediateTransaction(db)
+	if err != nil {
+		return err
+	}
+	defer end(&err)
+	return fn(db)
+}
+
+func saveBalance(db *sqlite.Conn, user *User) error {
+	// ImageTokens is stored as a SQLite REAL. Larger integers can lose tokens to rounding.
+	if user.ImageTokens < 0 || user.ImageTokens > 1<<53 {
+		return errors.New("invalid token balance")
+	}
+	err := runQuery(db, `UPDATE Users SET ImageTokens = ?, BonusStreak = ?, LastBonus = ? WHERE ID = ?`,
+		nil, user.ImageTokens, user.BonusStreak, user.LastBonus, user.ID)
+	if err == nil && db.Changes() != 1 {
+		return errors.New("user update failed")
+	}
+	return err
 }
 
 func UpdateUser(updateUser User) bool {

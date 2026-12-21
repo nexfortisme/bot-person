@@ -1,52 +1,46 @@
 package external
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
-	"main/pkg/logging"
 	"main/pkg/util"
 	"net/http"
-	"strings"
+	"time"
 )
 
-func GetPerplexityResponse(originalPrompt string, userPrompt string) PerplexityResponse {
+var perplexityClient = &http.Client{Timeout: 90 * time.Second}
 
-	client := &http.Client{}
-
-	dataTemplate := `{
-		"model": "sonar",
-		"messages": [
-			{"role": "system", "content": "Please keep responses concise and to the point. Do not include any additional information or commentary."},
-			{"role": "user", "content": "%s"},
-			{"role": "assistant", "content": "The first message is context, the second message is the user's message pertaining to the first."},
-			{"role": "user", "content": "%s"}
-		]
-	}`
-
-	data := fmt.Sprintf(dataTemplate, util.EscapeQuotes(originalPrompt), util.EscapeQuotes(userPrompt))
-
-	req, err := http.NewRequest(http.MethodPost, "https://api.perplexity.ai/chat/completions", strings.NewReader(data))
+func GetPerplexityResponse(query string) (PerplexityResponse, error) {
+	body, err := json.Marshal(PerplexityRequest{
+		Model: "sonar",
+		Messages: []PerplexityMessage{
+			{Role: "system", Content: "Please keep responses concise and to the point. Do not include any additional information or commentary."},
+			{Role: "user", Content: query},
+		},
+	})
 	if err != nil {
-		logging.LogError("Error creating POST request")
+		return PerplexityResponse{}, err
 	}
 
-	req.Header.Add("Content-Type", "application/json")
-	req.Header.Add("Authorization", "Bearer "+util.GetPerplexityAPIKey())
-
-	resp, _ := client.Do(req)
-	if resp == nil {
-		return PerplexityResponse{}
-	}
-
-	buf, _ := io.ReadAll(resp.Body)
-
-	respPex := PerplexityResponse{}
-	// need to add proper error handling
-	err = json.Unmarshal([]byte(string(buf)), &respPex)
+	req, err := http.NewRequest(http.MethodPost, "https://api.perplexity.ai/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return PerplexityResponse{}
+		return PerplexityResponse{}, err
 	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+util.GetPerplexityAPIKey())
 
-	return respPex
+	resp, err := perplexityClient.Do(req)
+	if err != nil {
+		return PerplexityResponse{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return PerplexityResponse{}, fmt.Errorf("perplexity returned status %d", resp.StatusCode)
+	}
+	var result PerplexityResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return PerplexityResponse{}, err
+	}
+	return result, nil
 }

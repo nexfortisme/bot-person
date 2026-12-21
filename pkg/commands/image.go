@@ -1,9 +1,12 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"main/pkg/external"
 	"main/pkg/persistance"
+	"main/pkg/util"
+	"strings"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -32,83 +35,43 @@ func (im *Image) ApplicationCommand() *discordgo.ApplicationCommand {
 }
 
 func (im *Image) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	// Access options in the order provided by the user.
-	userImageOptions := i.ApplicationCommandData().Options
-
-	// Or convert the slice into a map
-	userImageOptionMap := make(map[string]*discordgo.ApplicationCommandInteractionDataOption, len(userImageOptions))
-	for _, opt := range userImageOptions {
-		userImageOptionMap[opt.Name] = opt
-	}
-
-	user, _ := persistance.GetUser(i.Interaction.Member.User.ID)
-
-	if user.ImageTokens < im.CommandCost() {
-
-		imageReturnString := fmt.Sprintf("You don't have enough tokens (%d) to generate an image.", im.CommandCost())
-
-		s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: imageReturnString,
-			},
-		})
+	data := i.ApplicationCommandData()
+	option := data.GetOption("prompt")
+	if option == nil || strings.TrimSpace(option.StringValue()) == "" {
+		util.RespondText(s, i, "Please provide an image prompt.")
 		return
 	}
+	prompt := option.StringValue()
+	gif := data.GetOption("gif")
+	generateGif := gif != nil && gif.BoolValue()
 
-	generateGif := false
-	if gifOption, ok := userImageOptionMap["gif"]; ok {
-		generateGif = gifOption.BoolValue()
+	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Content: util.TruncateForDiscord("Prompt: " + prompt)},
+	})
+	if err != nil {
+		return
 	}
-
-	// Pulling the propt out of the optionsMap
-	if option, ok := userImageOptionMap["prompt"]; ok {
-
-		// Generating the response
-		placeholder := "Prompt: " + option.StringValue()
-
-		// Immediately responding in the 3 second window before the interaciton times out
-		s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: placeholder,
-			},
-		})
-
-		// Going out to OpenRouter to generate the image
-		returnFile, err := ParseDalleRequest(s, option.StringValue(), generateGif)
-
+	err = persistance.WithTokenCharge(im.CommandCost(), util.InteractionUserID(i), func() error {
+		file, err := ParseDalleRequest(s, prompt, generateGif)
 		if err != nil {
-
-			errString := fmt.Sprintf("%s", err.Error())
-
-			_, err := s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
-				Content: &errString,
-			})
-
-			if err != nil {
-				s.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{
-					Content: "Something went really wrong. Send help.",
-				})
-			}
-
-			return
+			return err
 		}
-
-		user.ImageTokens -= im.CommandCost()
-		persistance.UpdateUser(*user)
-
-		// Updating the initial message with the generated image
 		_, err = s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
-			Files: []*discordgo.File{&returnFile},
+			Files: []*discordgo.File{&file},
 		})
-
 		if err != nil {
-			// Not 100% sure this is the approach I want to take with handling errors from the API
-			s.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{
-				Content: "Something went oopsie with sending the file.",
-			})
-			return
+			return errors.New("Could not send the image. Your tokens were refunded.")
+		}
+		return nil
+	})
+	if err != nil {
+		message := util.TruncateForDiscord(err.Error())
+		if errors.Is(err, persistance.ErrInsufficientTokens) {
+			message = fmt.Sprintf("You need %d token(s) to generate an image.", im.CommandCost())
+		}
+		if _, err := s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{Content: &message}); err != nil {
+			s.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{Content: message})
 		}
 	}
 }

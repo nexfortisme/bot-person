@@ -2,6 +2,7 @@ package messages
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"main/pkg/external"
@@ -20,6 +21,7 @@ import (
 	"github.com/bwmarrin/discordgo"
 )
 
+var addTokensRegex = regexp.MustCompile(`^!addTokens\s+<@!?(\d+)>\s+(\d+)$`)
 var badBotRegex = regexp.MustCompile(`(?i)\bbad bot\b`)
 var imageFileExtensionRegex = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|webp|bmp|tiff|heic|heif)$`)
 var modelMentionRegex = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])@(bob|gemini|muse|claude|grok)\b`)
@@ -30,19 +32,28 @@ const maxImageAttachmentBytes = 20 * 1024 * 1024
 const streamInProgressSuffix = "\n\n[Response still generating...]"
 const longResponseFileSuffix = "\n\n[Full response attached in too-long.txt]"
 
-func ParseMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
-
-	// Ignoring messages from self
-	if m.Author.ID == s.State.User.ID {
-		return
+func botUserID(s *discordgo.Session) string {
+	if s == nil || s.State == nil {
+		return ""
 	}
-	if m.Author.Bot {
+	s.State.RLock()
+	defer s.State.RUnlock()
+	if s.State.User == nil {
+		return ""
+	}
+	return s.State.User.ID
+}
+
+func ParseMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
+	botID := botUserID(s)
+	if botID == "" || m == nil || m.Message == nil || m.Author == nil || m.Author.Bot || m.Author.ID == botID {
 		return
 	}
 
 	isReply := m.Message.ReferencedMessage != nil
 	replyType := "message"
-	if isReply {
+	// Other bots can register commands with the same names, including /image.
+	if isReply && m.ReferencedMessage.Author != nil && m.ReferencedMessage.Author.ID == botID {
 		replyType = detectReplyType(m.Message.ReferencedMessage)
 		if replyType == "message" {
 			dbReplyType, err := detectReplyTypeFromThreadStore(m.Message.ReferencedMessage.ID)
@@ -63,7 +74,7 @@ func ParseMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 		if strings.TrimSpace(badBotRetort) == "" {
 			badBotRetort = util.GetBadBotResponse()
 		}
-		_, err := s.ChannelMessageSend(m.ChannelID, badBotRetort)
+		_, err := s.ChannelMessageSend(m.ChannelID, util.TruncateForDiscord(badBotRetort))
 		util.HandleErrors(err)
 		return
 	} else if strings.HasPrefix(messageContent, "good bot") {
@@ -76,13 +87,12 @@ func ParseMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 			s.ChannelMessageSend(m.ChannelID, "You do not have permissions to run this command")
 			return
 		} else {
-			req := strings.Split(m.Message.Content, " ")
-			if len(req) != 3 {
+			id, amount, ok := parseAddTokens(m.Content)
+			if !ok {
+				s.ChannelMessageSend(m.ChannelID, "Use `!addTokens @user amount` with a positive whole number.")
 				return
 			}
-
-			tokenCount, _ := strconv.ParseInt(req[2], 10, 64)
-			success := persistance.AddBotPersonTokens(int(tokenCount), req[1][2:len(req[1])-1])
+			success := persistance.AddBotPersonTokens(amount, id)
 			if success {
 				s.ChannelMessageSend(m.ChannelID, "Tokens were successfully added.")
 			} else {
@@ -151,7 +161,7 @@ func ParseMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 		return
 	}
 
-	if !mentionsBot(m.Mentions, s.State.User.ID) {
+	if !mentionsBot(m.Mentions, botID) {
 		return
 	}
 
@@ -160,6 +170,18 @@ func ParseMessage(s *discordgo.Session, m *discordgo.MessageCreate) {
 		fmt.Println("Error handling @BotPerson message:", err)
 		s.ChannelMessageSendReply(m.ChannelID, "Something went wrong while generating a response.", m.Message.Reference())
 	}
+}
+
+func parseAddTokens(content string) (string, int, bool) {
+	matches := addTokensRegex.FindStringSubmatch(strings.TrimSpace(content))
+	if matches == nil {
+		return "", 0, false
+	}
+	amount, err := strconv.Atoi(matches[2])
+	if err != nil || amount <= 0 {
+		return "", 0, false
+	}
+	return matches[1], amount, true
 }
 
 func detectReplyType(referencedMessage *discordgo.Message) string {
@@ -219,7 +241,7 @@ func validateBotConversationReplyTarget(s *discordgo.Session, m *discordgo.Messa
 	}
 
 	referencedMessage := m.Message.ReferencedMessage
-	if referencedMessage.Author == nil || referencedMessage.Author.ID != s.State.User.ID {
+	if referencedMessage.Author == nil || referencedMessage.Author.ID != botUserID(s) {
 		return false, nil
 	}
 
@@ -242,7 +264,7 @@ func validateBotConversationReplyTarget(s *discordgo.Session, m *discordgo.Messa
 }
 
 func handleMentionedBotMessage(s *discordgo.Session, m *discordgo.MessageCreate) error {
-	userMessageContent := extractMentionPrompt(m.Message.Content, s.State.User.ID, m.Mentions)
+	userMessageContent := extractMentionPrompt(m.Message.Content, botUserID(s), m.Mentions)
 
 	// If the message points at an image (attached or replied to) and reads
 	// like an edit request, generate an edited image instead of chatting.
@@ -270,12 +292,12 @@ func handleMentionedBotMessage(s *discordgo.Session, m *discordgo.MessageCreate)
 		assistantResponse = "I'm sorry, I don't understand?"
 	}
 
-	responseContent := assistantResponse
-	if len(responseContent) > 2000 {
-		responseContent = responseContent[:1997] + "..."
+	reply := &discordgo.MessageSend{Content: assistantResponse, Reference: m.Message.Reference()}
+	if util.TooLongForDiscord(assistantResponse) {
+		reply.Content = util.AppendSuffixWithinDiscordLimit(assistantResponse, longResponseFileSuffix)
+		reply.Files = []*discordgo.File{util.HandleTooLongResponseWithFileName(assistantResponse, "too-long.txt")}
 	}
-
-	responseMessage, err := s.ChannelMessageSendReply(m.ChannelID, responseContent, m.Message.Reference())
+	responseMessage, err := s.ChannelMessageSendComplex(m.ChannelID, reply)
 	if err != nil {
 		return err
 	}
@@ -382,7 +404,7 @@ func handleThreadedBotReply(s *discordgo.Session, m *discordgo.MessageCreate, re
 		})
 	}
 
-	userMessageContent := stripModelMentions(m.Message.Content)
+	userMessageContent := extractMentionPrompt(stripModelMentions(m.Content), botUserID(s), m.Mentions)
 	imageDataURLs, imageDescriptions, err := encodeImageAttachmentsToDataURLs(collectMessageAndReferencedAttachments(m))
 	if err != nil {
 		return err
@@ -394,7 +416,7 @@ func handleThreadedBotReply(s *discordgo.Session, m *discordgo.MessageCreate, re
 
 	modelMessages = append(modelMessages, buildUserChatMessage(userMessageContent, imageDataURLs))
 
-	placeholderContent := appendSuffixWithinDiscordLimit("Thinking...", streamInProgressSuffix)
+	placeholderContent := util.AppendSuffixWithinDiscordLimit("Thinking...", streamInProgressSuffix)
 	responseMessage, err := s.ChannelMessageSendReply(m.ChannelID, placeholderContent, m.Message.Reference())
 	if err != nil {
 		return err
@@ -425,7 +447,7 @@ func handleThreadedBotReply(s *discordgo.Session, m *discordgo.MessageCreate, re
 			if trimmedAssistant == "" {
 				return placeholderContent
 			}
-			return appendSuffixWithinDiscordLimit(trimmedAssistant, streamInProgressSuffix)
+			return util.AppendSuffixWithinDiscordLimit(trimmedAssistant, streamInProgressSuffix)
 		},
 		streamFn,
 		func(content string) error {
@@ -449,8 +471,8 @@ func handleThreadedBotReply(s *discordgo.Session, m *discordgo.MessageCreate, re
 	}
 
 	trimmedAssistantResponse := strings.TrimSpace(assistantResponse)
-	if len(trimmedAssistantResponse) > 2000 {
-		filePreview := appendSuffixWithinDiscordLimit(trimmedAssistantResponse, longResponseFileSuffix)
+	if util.TooLongForDiscord(trimmedAssistantResponse) {
+		filePreview := util.AppendSuffixWithinDiscordLimit(trimmedAssistantResponse, longResponseFileSuffix)
 		fileObj := util.HandleTooLongResponseWithFileName(trimmedAssistantResponse, "too-long.txt")
 
 		messageEdit := discordgo.NewMessageEdit(m.ChannelID, responseMessage.ID)
@@ -569,6 +591,9 @@ func buildPersistenceContent(text string, imageDescriptions []string) string {
 func extractMentionPrompt(content string, botID string, mentions []*discordgo.User) string {
 	cleaned := content
 	for _, mention := range mentions {
+		if mention == nil {
+			continue
+		}
 		mentionToken := fmt.Sprintf("<@%s>", mention.ID)
 		nicknameMentionToken := fmt.Sprintf("<@!%s>", mention.ID)
 		replacement := mention.Username
@@ -607,41 +632,33 @@ func collectEditableImageURLs(m *discordgo.MessageCreate) []string {
 }
 
 func handleImageEdit(s *discordgo.Session, m *discordgo.MessageCreate, prompt string, imageURLs []string) error {
-	user, err := persistance.GetUser(m.Author.ID)
-	if err != nil {
-		s.ChannelMessageSendReply(m.ChannelID, "Something went wrong. The image was not edited.", m.Message.Reference())
-		return err
-	}
-
-	editCost := (&commands.Image{}).CommandCost()
-	if user.ImageTokens < editCost {
-		s.ChannelMessageSendReply(m.ChannelID, "You don't have enough tokens to edit an image.", m.Message.Reference())
-		return nil
-	}
-
-	placeholder := "Prompt: " + prompt
+	placeholder := util.TruncateForDiscord("Prompt: " + prompt)
 	responseMessage, err := s.ChannelMessageSendReply(m.ChannelID, placeholder, m.Message.Reference())
 	if err != nil {
 		return err
 	}
 
-	returnFile, err := external.GetImageEditResponse(prompt, imageURLs)
-	if err != nil {
-		_, editErr := s.ChannelMessageEdit(m.ChannelID, responseMessage.ID, err.Error())
-		if editErr != nil {
-			s.ChannelMessageSend(m.ChannelID, "Something went wrong. Send help.")
+	err = persistance.WithTokenCharge((&commands.Image{}).CommandCost(), m.Author.ID, func() error {
+		file, err := external.GetImageEditResponse(prompt, imageURLs)
+		if err != nil {
+			return err
+		}
+		edit := discordgo.NewMessageEdit(m.ChannelID, responseMessage.ID)
+		edit.Files = []*discordgo.File{&file}
+		if _, err := s.ChannelMessageEditComplex(edit); err != nil {
+			return errors.New("Could not send the image. Your tokens were refunded.")
 		}
 		return nil
-	}
-
-	user.ImageTokens -= editCost
-	persistance.UpdateUser(*user)
-
-	messageEdit := discordgo.NewMessageEdit(m.ChannelID, responseMessage.ID)
-	messageEdit.Files = []*discordgo.File{&returnFile}
-	_, err = s.ChannelMessageEditComplex(messageEdit)
+	})
 	if err != nil {
-		s.ChannelMessageSend(m.ChannelID, "Something went wrong. Send help.")
+		message := util.TruncateForDiscord(err.Error())
+		if errors.Is(err, persistance.ErrInsufficientTokens) {
+			message = "You don't have enough tokens to edit an image."
+		}
+		if _, editErr := s.ChannelMessageEdit(m.ChannelID, responseMessage.ID, message); editErr != nil {
+			s.ChannelMessageSend(m.ChannelID, message)
+		}
+		return nil
 	}
 
 	// Persist the edited image response so replying to it (with or without a
@@ -817,11 +834,24 @@ func detectModelMention(content string) (string, string, bool) {
 }
 
 func stripModelMentions(content string) string {
-	return strings.Join(strings.Fields(modelMentionRegex.ReplaceAllString(content, " ")), " ")
+	// The match includes the character before @ to exclude email addresses.
+	// Keep that delimiter and the prompt's original line breaks and indentation.
+	var prompt strings.Builder
+	start := 0
+	for _, match := range modelMentionRegex.FindAllStringSubmatchIndex(content, -1) {
+		at := match[2] - 1
+		prompt.WriteString(content[start:at])
+		start = match[1]
+		if at > 0 && content[at-1] == ' ' && start < len(content) && content[start] == ' ' {
+			start++
+		}
+	}
+	prompt.WriteString(content[start:])
+	return strings.TrimSpace(prompt.String())
 }
 
 func handleModelMention(s *discordgo.Session, m *discordgo.MessageCreate, commandName string, prompt string) error {
-	prompt = strings.TrimSpace(extractMentionPrompt(prompt, s.State.User.ID, m.Mentions))
+	prompt = strings.TrimSpace(extractMentionPrompt(prompt, botUserID(s), m.Mentions))
 
 	if prompt != "" && external.ImageEditsSupported() {
 		if editImageURLs := collectEditableImageURLs(m); len(editImageURLs) > 0 && external.DetectImageEditIntent(prompt) {
@@ -851,7 +881,7 @@ func handleModelMention(s *discordgo.Session, m *discordgo.MessageCreate, comman
 		buildUserChatMessage(prompt, imageDataURLs),
 	}
 
-	placeholderContent := appendSuffixWithinDiscordLimit("Thinking...", streamInProgressSuffix)
+	placeholderContent := util.AppendSuffixWithinDiscordLimit("Thinking...", streamInProgressSuffix)
 	responseMessage, err := s.ChannelMessageSendReply(m.ChannelID, placeholderContent, m.Message.Reference())
 	if err != nil {
 		return err
@@ -864,7 +894,7 @@ func handleModelMention(s *discordgo.Session, m *discordgo.MessageCreate, comman
 			if trimmedAssistant == "" {
 				return placeholderContent
 			}
-			return appendSuffixWithinDiscordLimit(trimmedAssistant, streamInProgressSuffix)
+			return util.AppendSuffixWithinDiscordLimit(trimmedAssistant, streamInProgressSuffix)
 		},
 		func(onDelta func(string)) (string, error) {
 			return external.StreamBotCommand(commandName, modelMessages, false, onDelta)
@@ -888,8 +918,8 @@ func handleModelMention(s *discordgo.Session, m *discordgo.MessageCreate, comman
 	}
 
 	trimmedAssistantResponse := strings.TrimSpace(assistantResponse)
-	if len(trimmedAssistantResponse) > 2000 {
-		filePreview := appendSuffixWithinDiscordLimit(trimmedAssistantResponse, longResponseFileSuffix)
+	if util.TooLongForDiscord(trimmedAssistantResponse) {
+		filePreview := util.AppendSuffixWithinDiscordLimit(trimmedAssistantResponse, longResponseFileSuffix)
 		fileObj := util.HandleTooLongResponseWithFileName(trimmedAssistantResponse, "too-long.txt")
 
 		messageEdit := discordgo.NewMessageEdit(m.ChannelID, responseMessage.ID)
@@ -948,24 +978,6 @@ func handleModelMention(s *discordgo.Session, m *discordgo.MessageCreate, comman
 	return nil
 }
 
-func appendSuffixWithinDiscordLimit(content string, suffix string) string {
-	if len(suffix) >= 2000 {
-		return util.TruncateForDiscord(suffix)
-	}
-
-	baseBudget := 2000 - len(suffix)
-	baseContent := content
-	if len(baseContent) > baseBudget {
-		if baseBudget > 3 {
-			baseContent = baseContent[:baseBudget-3] + "..."
-		} else {
-			baseContent = baseContent[:baseBudget]
-		}
-	}
-
-	return baseContent + suffix
-}
-
 // @Deprecated
 func mentionsKeyphrase(m *discordgo.MessageCreate) bool {
 	return strings.HasPrefix(m.Content, "!bot")
@@ -974,7 +986,7 @@ func mentionsKeyphrase(m *discordgo.MessageCreate) bool {
 // Determine if the bot's ID is in the list of users mentioned
 func mentionsBot(mentions []*discordgo.User, id string) bool {
 	for _, user := range mentions {
-		if user.ID == id {
+		if user != nil && user.ID == id {
 			return true
 		}
 	}

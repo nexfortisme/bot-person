@@ -28,64 +28,47 @@ func (se *Search) ApplicationCommand() *discordgo.ApplicationCommand {
 
 func (se *Search) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
 
-	options := i.ApplicationCommandData().Options
-
-	optionMap := make(map[string]*discordgo.ApplicationCommandInteractionDataOption, len(options))
-	for _, opt := range options {
-		optionMap[opt.Name] = opt
+	option := i.ApplicationCommandData().GetOption("prompt")
+	if option == nil || strings.TrimSpace(option.StringValue()) == "" {
+		util.RespondText(s, i, "Please provide a search query.")
+		return
 	}
-
-	var searchQuery string
-
-	if option, ok := optionMap["prompt"]; ok {
-		searchQuery = option.StringValue()
-
-		placeholderBotResponse := "Searching for: " + searchQuery
-
-		s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-			Type: discordgo.InteractionResponseChannelMessageWithSource,
-			Data: &discordgo.InteractionResponseData{
-				Content: placeholderBotResponse,
-			},
-		})
-
-		perplexityResponse := external.GetPerplexityResponse("", searchQuery)
-
-		if len(perplexityResponse.Choices) == 0 {
-			s.FollowupMessageCreate(i.Interaction, true, &discordgo.WebhookParams{
-				Content: "Error getting response from Perplexity.",
-			})
-			return
-		}
-
-		response := perplexityResponse.Choices[0].Message.Content
-
-		if perplexityResponse.Citations != nil {
-			for index, citation := range perplexityResponse.Citations {
-				replaceString := fmt.Sprintf("[%d]", index)
-				replacementString := fmt.Sprintf("[[%d]](%s)", index, citation)
-				response = strings.Replace(response, replaceString, replacementString, -1)
-			}
-		}
-
-		if len(response) > 2000 {
-			fileObj := util.HandleTooLongResponse(response)
-			_, err := s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
-				Files: []*discordgo.File{fileObj},
-			})
-			if err != nil {
-				fmt.Println("Error editing interaction response:", err)
-			}
-		} else {
-			_, err := s.InteractionResponseEdit(i.Interaction, &discordgo.WebhookEdit{
-				Content: &response,
-			})
-			if err != nil {
-				fmt.Println("Error editing interaction response:", err)
-			}
-		}
+	query := option.StringValue()
+	err := s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
+		Type: discordgo.InteractionResponseChannelMessageWithSource,
+		Data: &discordgo.InteractionResponseData{Content: util.TruncateForDiscord("Searching for: " + query)},
+	})
+	if err != nil {
+		return
 	}
+	result, err := external.GetPerplexityResponse(query)
+	response := "Error getting response from Perplexity."
+	if err != nil {
+		fmt.Println("Search failed:", err)
+	} else if len(result.Choices) > 0 && strings.TrimSpace(result.Choices[0].Message.Content) != "" {
+		response = linkCitations(result.Choices[0].Message.Content, result.Citations)
+	}
+	edit := &discordgo.WebhookEdit{Content: &response}
+	if util.TooLongForDiscord(response) {
+		preview := formatLongResponsePreview(response)
+		edit.Content = &preview
+		edit.Files = []*discordgo.File{util.HandleTooLongResponseWithFileName(response, "too-long.txt")}
+	}
+	if _, err := s.InteractionResponseEdit(i.Interaction, edit); err != nil {
+		fmt.Println("Error editing search response:", err)
+	}
+}
 
+func linkCitations(response string, citations []string) string {
+	if len(citations) == 0 {
+		return response
+	}
+	pairs := make([]string, 0, 2*len(citations))
+	for index, citation := range citations {
+		marker := fmt.Sprintf("[%d]", index+1)
+		pairs = append(pairs, marker, fmt.Sprintf("[%s](%s)", marker, citation))
+	}
+	return strings.NewReplacer(pairs...).Replace(response)
 }
 
 func (se *Search) HelpString() string {

@@ -8,7 +8,7 @@ Bot Person is a feature-rich Discord bot originally developed by [AltarCrystal](
 
 - **AI Chat**: Chat with a local Gemma model, or through OpenRouter for GPT, Gemini, Muse, Claude, Grok, and IBM Granite
 - **Image Generation**: Create images with GPT Image 2.6 Sunburst through OpenRouter
-- **Video Generation**: Generate short AI videos using OpenAI's Sora
+- **Video Generation**: Sora support is currently disabled
 - **Token Economy**: Earn and spend tokens through daily bonuses and commands
 - **Statistics Tracking**: Monitor your usage and daily bonus streaks
 - **Search**: Search the web via Perplexity directly from Discord
@@ -24,7 +24,7 @@ Bot Person is a feature-rich Discord bot originally developed by [AltarCrystal](
 - `/bot-grok` - Chat with Grok, with optional web search. Also responds to `@grok`
 - `/bot-bob` - Chat with IBM Granite. Also responds to `@bob`
 - `/image` - Generate images with GPT Image 2.6 Sunburst
-- `/slop` - Generate a short AI video using Sora (4, 8, or 12 seconds); costs tokens
+- `/slop` - Sora video generation is currently disabled in the command registry.
 
 ### Economy & Rewards
 - `/balance` - Check your current token balance
@@ -50,13 +50,14 @@ Bot Person is a feature-rich Discord bot originally developed by [AltarCrystal](
 Copy `example.env` to `.env` and fill in the required values:
 
 ```
-OPEN_AI_API_KEY=        # OpenAI API key (still used by /slop)
+OPEN_AI_API_KEY=        # Optional, used only by the disabled /slop command
 OPENROUTER_API_KEY=     # OpenRouter API key for chat and image generation
 DISCORD_API_KEY=        # Discord bot token
 DEV_DISCORD_API_KEY=    # Discord bot token for dev mode
+MESSAGE_CONTENT_INTENT=false
 PERPLEXITY_API_KEY=     # Perplexity API key (for /search)
 
-BOT_OPEN_AI_MODEL=      # OpenRouter model slug used by older bot calls
+BOT_OPEN_AI_MODEL=      # Optional legacy override, defaults to OPEN_AI_MODEL
 OPEN_AI_MODEL=          # OpenRouter model slug used by /bot-gpt
 IMAGE_GENERATION_MODEL= # Defaults to openai/gpt-image-2.6-sunburst
 
@@ -64,6 +65,8 @@ ADMINS=                 # Comma-separated list of admin user IDs
 ```
 
 `/bot` and bot mentions use the local LLM (`LOCAL_LLM_MODEL` at `LOCAL_LLM_CHAT_COMPLETIONS_ENDPOINT`). The other chat commands and image generation go through OpenRouter.
+
+To handle plain-text model mentions such as `@claude` and commands such as `!addTokens` in server messages, enable **Message Content Intent** for the bot in the Discord Developer Portal, set `MESSAGE_CONTENT_INTENT=true` in `.env`, and restart the bot. Leave it off for installations that only use slash commands.
 
 ## Running
 

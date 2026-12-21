@@ -3,6 +3,7 @@ package commands
 import (
 	"fmt"
 	"main/pkg/persistance"
+	"main/pkg/util"
 
 	"github.com/bwmarrin/discordgo"
 )
@@ -26,37 +27,22 @@ func (b *Balance) ApplicationCommand() *discordgo.ApplicationCommand {
 
 func (b *Balance) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
 
-	var balanceResponse string
-
-	// Access options in the order provided by the user.
-	options := i.ApplicationCommandData().Options
-
-	// Or convert the slice into a map
-	optionMap := make(map[string]*discordgo.ApplicationCommandInteractionDataOption, len(options))
-	for _, opt := range options {
-		optionMap[opt.Name] = opt
+	id := util.InteractionUserID(i)
+	subject := "You have"
+	data := i.ApplicationCommandData()
+	if option := data.GetOption("user"); option != nil {
+		id = option.UserValue(nil).ID
+		subject = "That user has"
+		if data.Resolved != nil && data.Resolved.Users[id] != nil {
+			subject = data.Resolved.Users[id].Username + " has"
+		}
 	}
-
-	if option, ok := optionMap["user"]; ok {
-
-		user := option.UserValue(s)
-
-		checkUser, _ := persistance.GetUser(user.ID)
-		balanceResponse = user.Username + " has " + fmt.Sprintf("%d", checkUser.ImageTokens) + " tokens."
-
-	} else {
-
-		user, _ := persistance.GetUser(i.Interaction.Member.User.ID)
-		balanceResponse = "You have " + fmt.Sprintf("%d", user.ImageTokens) + " tokens."
-
+	user, err := persistance.GetUser(id)
+	if err != nil {
+		util.RespondText(s, i, "Could not load the token balance.")
+		return
 	}
-
-	s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content: balanceResponse,
-		},
-	})
+	util.RespondText(s, i, fmt.Sprintf("%s %d tokens.", subject, user.ImageTokens))
 }
 
 func (b *Balance) HelpString() string {

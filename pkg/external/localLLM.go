@@ -4,17 +4,32 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net/http"
+	"strings"
 
 	"main/pkg/logging"
+	"main/pkg/persistance"
+	attribute "main/pkg/persistance/eums"
 	"main/pkg/util"
-
-	"net/http"
 )
 
 type localChatCompletionsRequest struct {
 	Model            string `json:"model"`
 	Messages         any    `json:"messages"`
 	Reasoning_Effort string `json:"reasoning_effort,omitempty"`
+}
+
+const defaultLocalPrompt = "Have your response be funny. Include a joke at the expense of the user, or be sarcastic. Keep your responses short and to the point."
+
+func localChatMessages(userID string, messages []OpenAIChatMessage) []OpenAIChatMessage {
+	prompt, err := persistance.GetUserAttribute(userID, attribute.BOT_PREPROMPT)
+	if err != nil {
+		logging.LogError("Could not load /bot pre-prompt: " + err.Error())
+	}
+	if err != nil || strings.TrimSpace(prompt) == "" {
+		prompt = defaultLocalPrompt
+	}
+	return withSystemPrompt(prompt, messages)
 }
 
 func StreamLocalLLMResponse(prompt string, userId string, onDelta func(string)) (string, error) {
@@ -29,17 +44,9 @@ func StreamLocalLLMResponse(prompt string, userId string, onDelta func(string)) 
 func StreamLocalLLMResponseWithChatMessages(messages []OpenAIChatMessage, userId string, onDelta func(string)) (string, error) {
 	model := util.GetLocalLLMModel()
 
-	systemPrompt := "Have your response be funny. Include a joke at the expense of the user, or be sarcastic. Keep your responses short and to the point."
-	requestMessages := make([]OpenAIChatMessage, 0, len(messages)+1)
-	requestMessages = append(requestMessages, OpenAIChatMessage{
-		Role:    "system",
-		Content: systemPrompt,
-	})
-	requestMessages = append(requestMessages, messages...)
-
 	payload := streamChatCompletionsRequest{
 		Model:            model,
-		Messages:         requestMessages,
+		Messages:         localChatMessages(userId, messages),
 		Stream:           true,
 		Reasoning_Effort: "none",
 	}
@@ -87,17 +94,9 @@ func GetLocalLLMResponseWithChatMessages(messages []OpenAIChatMessage, userId st
 	client := llmHTTPClient
 	model := util.GetLocalLLMModel()
 
-	systemPrompt := "Have your response be funny. Include a joke at the expense of the user, or be sarcastic. Keep your responses short and to the point."
-	requestMessages := make([]OpenAIChatMessage, 0, len(messages)+1)
-	requestMessages = append(requestMessages, OpenAIChatMessage{
-		Role:    "system",
-		Content: systemPrompt,
-	})
-	requestMessages = append(requestMessages, messages...)
-
 	payload := localChatCompletionsRequest{
 		Model:    model,
-		Messages: requestMessages,
+		Messages: localChatMessages(userId, messages),
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -129,14 +128,13 @@ func GetLocalLLMResponseWithChatMessages(messages []OpenAIChatMessage, userId st
 		return "Error Contacting Local LLM API. Please Try Again Later."
 	}
 
-	rspOAI := OpenAIGPTResponse{}
-	err = json.Unmarshal(buf, &rspOAI)
+	text, err := assistantTextFromBody(buf)
 	if err != nil {
-		return ""
+		logging.LogError("Local chat response: " + err.Error())
+		return "Error Contacting Local LLM API. Please Try Again Later."
 	}
-
-	if len(rspOAI.Choices) == 0 {
+	if strings.TrimSpace(text) == "" {
 		return "I'm sorry, I don't understand?"
 	}
-	return rspOAI.Choices[0].Message.Content
+	return text
 }

@@ -29,6 +29,6 @@ func DetectImageEditIntent(prompt string) bool {
 		return false
 	}
 
-	verdict := strings.ToUpper(strings.TrimSpace(text))
-	return strings.HasPrefix(verdict, "EDIT")
+	// An ambiguous answer must not trigger a paid edit.
+	return strings.EqualFold(strings.TrimSpace(text), "EDIT")
 }

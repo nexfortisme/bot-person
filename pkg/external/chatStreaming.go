@@ -75,7 +75,7 @@ func parseStreamChatCompletionsResponse(body io.Reader, onDelta func(string)) (s
 
 	for {
 		line, err := streamReader.ReadString('\n')
-		if line != "" {
+		if !sawDataLine && line != "" {
 			rawResponse.WriteString(line)
 		}
 
@@ -144,7 +144,7 @@ func extractStreamDeltaContent(payload string) (string, error) {
 
 	deltaBuilder := strings.Builder{}
 	for _, choice := range chunk.Choices {
-		if strings.TrimSpace(choice.Text) != "" {
+		if choice.Text != "" {
 			deltaBuilder.WriteString(choice.Text)
 			continue
 		}
@@ -191,14 +191,5 @@ func parseNonStreamFallback(rawResponse string) (string, error) {
 		return "", fmt.Errorf("received empty response from stream endpoint")
 	}
 
-	chatResponse := OpenAIGPTResponse{}
-	if err := json.Unmarshal([]byte(trimmedResponse), &chatResponse); err != nil {
-		return "", err
-	}
-
-	if len(chatResponse.Choices) == 0 {
-		return "", nil
-	}
-
-	return chatResponse.Choices[0].Message.Content, nil
+	return assistantTextFromBody([]byte(trimmedResponse))
 }

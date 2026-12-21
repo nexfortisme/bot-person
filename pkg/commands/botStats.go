@@ -1,36 +1,38 @@
 package commands
 
 import (
-	// "main/pkg/persistance"
+	"fmt"
+	"main/pkg/persistance"
+	"main/pkg/util"
 
 	"github.com/bwmarrin/discordgo"
 )
 
-type BotStats struct {}
+type BotStats struct{}
 
 func (b *BotStats) ApplicationCommand() *discordgo.ApplicationCommand {
 	return &discordgo.ApplicationCommand{
-		Name: "bot-stats",
+		Name:        "bot-stats",
 		Description: "Get global usage stats.",
 	}
 }
 
 func (b *BotStats) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
-	
-
-	// Getting user stat data
-	botStatisticsString := "Refactor in progress..."
-
-	s.InteractionRespond(i.Interaction, &discordgo.InteractionResponse{
-		Type: discordgo.InteractionResponseChannelMessageWithSource,
-		Data: &discordgo.InteractionResponseData{
-			Content: botStatisticsString,
-		},
-	})
+	stats, err := persistance.GetBotStats()
+	if err != nil {
+		util.RespondText(s, i, "Could not load bot statistics.")
+		return
+	}
+	s.State.RLock()
+	servers := len(s.State.Guilds)
+	s.State.RUnlock()
+	util.RespondText(s, i, fmt.Sprintf(
+		"**Bot Person**\nServers: %d\nToken accounts: %d\nSaved chat replies: %d\nSaved image edits: %d\n\n**Historical event log**\nEvents: %d\nImage requests: %d",
+		servers, stats.Accounts, stats.ChatReplies, stats.ImageEdits, stats.LoggedEvents, stats.LoggedImageRequests))
 }
 
 func (b *BotStats) HelpString() string {
-	return "The `/bot-stats` command allows you to see global usage stats. This includes the number of interactions with the bot, the number of images requested from the `/image` command, the number of users who have interacted with the bot, and the number of servers the bot is in."
+	return "Use `/bot-stats` to see server and account counts, saved replies and edits, and historical event totals."
 }
 
 func (b *BotStats) CommandCost() int {

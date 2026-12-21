@@ -1,8 +1,6 @@
 package persistance
 
-import (
-	"time"
-)
+import "time"
 
 type BPInteraction int
 
@@ -17,79 +15,61 @@ const (
 	BPLennyFaceInteracton
 )
 
-func GetUserStats(userId string) MyStats {
+// The Events table is historical. New chats are stored in ConversationMessages
+// without a Discord user ID, so they can only be counted at the bot level.
+type BotStats struct {
+	Accounts            int
+	ChatReplies         int
+	ImageEdits          int
+	LoggedEvents        int
+	LoggedImageRequests int
+}
 
+func GetBotStats() (BotStats, error) {
+	var stats BotStats
+	err := RunQuery(`SELECT
+		(SELECT COUNT(DISTINCT UserId) FROM Users WHERE UserId NOT IN ('', 'SYSTEM')),
+		COUNT(*) FILTER (WHERE CommandName != 'image'),
+		COUNT(*) FILTER (WHERE CommandName = 'image'),
+		(SELECT COUNT(*) FROM Events),
+		(SELECT COUNT(*) FROM Events WHERE EventType = '16')
+		FROM ConversationMessages WHERE Role = 'assistant'`, &stats)
+	return stats, err
+}
+
+func GetUserStats(userId string) (MyStats, error) {
 	user, err := GetUser(userId)
 	if err != nil {
-		return MyStats{}
+		return MyStats{}, err
 	}
 
-	var interactionCountData int64
-	var goodBotCountData int64
-	var badBotCountData int64
-	var lootBoxCountData int64
-	var imageCountData int64
-	var chatCountData int64
-
-	// Interaction Count
-	err = RunQuery("SELECT count(*) AS count FROM events WHERE EventUser = ? AND EventType NOT IN (12, 13)", &interactionCountData, userId)
+	// Keep the event IDs used by existing databases, including chat in the total.
+	var counts struct {
+		Total, Good, Bad, Loot, Images, Chats int
+	}
+	err = RunQuery(`SELECT COUNT(*),
+		COUNT(*) FILTER (WHERE EventType = '34'),
+		COUNT(*) FILTER (WHERE EventType = '33'),
+		COUNT(*) FILTER (WHERE EventType = '9'),
+		COUNT(*) FILTER (WHERE EventType = '16'),
+		COUNT(*) FILTER (WHERE EventType IN ('12', '13'))
+		FROM Events WHERE EventUser = ?`, &counts, userId)
 	if err != nil {
-		return MyStats{}
+		return MyStats{}, err
 	}
 
-	// Good Bot Count
-	err = RunQuery("SELECT count(*) AS count FROM events WHERE EventUser = ? AND EventType IN (34)", &goodBotCountData, userId)
-	if err != nil {
-		return MyStats{}
+	stats := MyStats{
+		InteractionCount: counts.Total,
+		GoodBotCount:     counts.Good,
+		BadBotCount:      counts.Bad,
+		LootBoxCount:     counts.Loot,
+		ImageCount:       counts.Images,
+		ChatCount:        counts.Chats,
+		ImageTokens:      user.ImageTokens,
+		BonusStreak:      user.BonusStreak,
 	}
-
-	// Bad Bot Count
-	err = RunQuery("SELECT count(*) AS count FROM events WHERE EventUser = ? AND EventType IN (33)", &badBotCountData, userId)
-	if err != nil {
-		return MyStats{}
-	}
-
-	// Loot Box Count
-	err = RunQuery("SELECT count(*) AS count FROM events WHERE EventUser = ? AND EventType IN (9)", &lootBoxCountData, userId)
-	if err != nil {
-		return MyStats{}
-	}
-
-	// Image Count
-	err = RunQuery("SELECT count(*) AS count FROM events WHERE EventUser = ? AND EventType IN (16)", &imageCountData, userId)
-	if err != nil {
-		return MyStats{}
-	}
-
-	// Chat Count
-	err = RunQuery("SELECT count(*) AS count FROM events WHERE EventUser = ? AND EventType IN (12, 13)", &chatCountData, userId)
-	if err != nil {
-		return MyStats{}
-	}
-
-	var myStats MyStats
-
-	myStats.InteractionCount = int(interactionCountData)
-	myStats.GoodBotCount = int(goodBotCountData)
-	myStats.BadBotCount = int(badBotCountData)
-	myStats.LootBoxCount = int(lootBoxCountData)
-	myStats.ImageCount = int(imageCountData)
-	myStats.ChatCount = int(chatCountData)
-
-	myStats.ImageTokens = user.ImageTokens
-	myStats.BonusStreak = user.BonusStreak
-
-	// Convert the string timestamp to a time.Time object
-	var lastBonus time.Time
 	if user.LastBonus != "" {
-		lastBonus, err = time.Parse(time.RFC3339, user.LastBonus)
-		if err != nil {
-			lastBonus = time.Time{}
-		}
+		stats.LastBonus, err = time.Parse(time.RFC3339, user.LastBonus)
 	}
-
-	// Set the LastBonus field to the parsed time
-	myStats.LastBonus = lastBonus
-
-	return myStats
+	return stats, err
 }

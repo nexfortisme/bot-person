@@ -63,8 +63,8 @@ func (h *Help) ApplicationCommand() *discordgo.ApplicationCommand {
 						Value: "donations",
 					},
 					{
-						Name:  "Images",
-						Value: "images",
+						Name:  "Image",
+						Value: "image",
 					},
 					{
 						Name:  "Balance",
@@ -79,8 +79,12 @@ func (h *Help) ApplicationCommand() *discordgo.ApplicationCommand {
 						Value: "bonus",
 					},
 					{
-						Name:  "Loot Box",
-						Value: "loot-box",
+						Name:  "Search",
+						Value: "search",
+					},
+					{
+						Name:  "Set",
+						Value: "set",
 					},
 					{
 						Name:  "Broken",
@@ -142,7 +146,7 @@ func (h *Help) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
 		helpString = (&About{}).HelpString()
 	case "donations":
 		helpString = (&Donations{}).HelpString()
-	case "images":
+	case "image", "images":
 		helpString = (&Image{}).HelpString()
 	case "store":
 		helpString = "DEPRECATED"
@@ -152,8 +156,8 @@ func (h *Help) Execute(s *discordgo.Session, i *discordgo.InteractionCreate) {
 		helpString = (&Send{}).HelpString()
 	case "bonus":
 		helpString = (&Bonus{}).HelpString()
-	case "loot-box":
-		helpString = (&Lootbox{}).HelpString()
+	case "set":
+		helpString = (&Set{}).HelpString()
 	case "invite":
 		helpString = (&Invite{}).HelpString()
 	case "burn":

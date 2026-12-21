@@ -104,12 +104,16 @@ func main() {
 
 	// Step One: Read in flag variables
 	flag.BoolVar(&devMode, "dev", false, "Flag for starting the bot in dev mode")
-	flag.BoolVar(&removeCommands, "removeCommands", false, "Flag for removing registered commands on shutdown")
+	flag.BoolVar(&removeCommands, "removeCommands", false, "Flag for removing registered commands on startup")
 	flag.BoolVar(&useEnvFile, "useEnvFile", true, "Flag for using the .env file")
 	flag.Parse()
 
 	// Step 2: Read in environment variables
 	util.ReadEnv(useEnvFile)
+	inDevMode := devMode || os.Getenv("DEV_MODE") == "true"
+	if err := util.ValidateConfig(inDevMode); err != nil {
+		log.Fatal(err)
+	}
 
 	// Step 3: Connect to the database
 	dbPool := persistance.GetDB()
@@ -117,8 +121,6 @@ func main() {
 	// Step 4: Declare and create the Discord Session
 	var discordSession *discordgo.Session
 	var err error
-
-	var inDevMode = devMode || os.Getenv("DEV_MODE") == "true"
 
 	// Checking to see if we are in dev mode
 	if inDevMode {
@@ -132,6 +134,12 @@ func main() {
 		if err != nil {
 			log.Fatal("Error connecting bot to server")
 		}
+	}
+
+	// Plain-text model mentions and commands need the privileged content intent.
+	// Opt in only for applications that have enabled it in Discord.
+	if strings.EqualFold(os.Getenv("MESSAGE_CONTENT_INTENT"), "true") {
+		discordSession.Identify.Intents |= discordgo.IntentMessageContent
 	}
 
 	// Step 5: Add the messageReceive handler to the discord session
